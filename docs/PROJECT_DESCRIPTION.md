@@ -2,7 +2,7 @@
 
 **Author:** NEGOU Jospen — PhD Engineering Research, geomatics
 **Status:** design document (pre-implementation)
-**Date:** 2026-05-10
+**Date:** 2026-05-10 (revision 2 — adds automatic ASF download + exact Gastein output set)
 
 ---
 
@@ -20,7 +20,8 @@ synthesises three sources:
    which adds two analysis layers and one visualisation layer not present
    in v1: **single-look Persistent-Scatterer (PS) analysis**, **SBAS-vs-PS
    cross-comparison**, and **3D PyVista visualisation** with DEM-draped
-   satellite imagery.
+   satellite imagery — plus an **automatic SLC download** flow from
+   Alaska Satellite Facility based on shapefile intersection.
 3. The **scientific question** that drives both versions: detection and
    characterisation of the precursor surface deformation of the
    **catastrophic landslide of 2025-09-19 at Njintout (Foumban
@@ -28,12 +29,12 @@ synthesises three sources:
    precursor failures in July and August 2025.
 
 The document is structured as: scientific framing (§2), reference
-workflow walkthrough (§3), v1 results recap (§4), v2 additions (§5),
-parameter-by-parameter delta table v1 → v2 (§6), step-by-step adaptation
-plan for Foumban (§7), implementation roadmap (§8), and acceptance gates
-(§9). It is intended to be the authoritative source for parameter
-values, validation criteria, and architectural choices, against which
-all subsequent specs and code will be checked.
+workflow walkthrough (§3 — including the exact output catalogue), v1
+results recap (§4), v2 additions (§5 — including the automatic ASF
+download), parameter-by-parameter delta table v1 → v2 (§6), step-by-step
+adaptation plan for Foumban (§7), implementation roadmap (§8), acceptance
+gates (§9), data acquisition mode (§10 — full ASF spec), output
+specification (§11 — every file + figure required), references (§12).
 
 ---
 
@@ -71,7 +72,7 @@ location of POI₀ is to be selected empirically in Step 14 of the
 pipeline as the highest-R² pixel in a quadrant geologically distinct
 from Njintout (e.g. SE quadrant on stable laterite cap).
 
-### 2.4 Sentinel-1 stack
+### 2.4 Sentinel-1 stack — *configurable source*
 
 | Parameter | Value |
 |---|---|
@@ -80,10 +81,11 @@ from Njintout (e.g. SE quadrant on stable laterite cap).
 | Product | SLC (Single Look Complex) |
 | Polarisation | VV |
 | Orbit direction | **ASCENDING**, relative orbit 59 |
-| Subswaths | IW2 only (AOI fits inside) |
-| Local SLC archive | `D:\These\Article_Yap\results\SLAVES\set1` (37 ZIPs) |
+| Subswaths | IW2 only (auto-detected against AOI; AOI fits inside) |
+| **SLC source — Mode A (default)** | **Automatic download from ASF Vertex** based on AOI ⨯ time-window ⨯ orbit ⨯ polarisation intersection (see §10.1) |
+| **SLC source — Mode B (legacy)** | **Local archive** at `D:\These\Article_Yap\results\SLAVES\set1` (37 ZIPs already on disk from v1) |
 | Inventory window | 2024-06-02 → 2025-10-30 |
-| Final usable stack | **2024-06-30 → 2025-10-23, 29 dates** (after 5 manual exclusions) |
+| Final usable stack | **2024-06-30 → 2025-10-23, 29 dates** (after 5 manual exclusions, see §6) |
 | Reference (master) date | **2025-02-25** (closest scene to network midpoint) |
 
 ### 2.5 Methodological framework — dual A/B with **B deferred**
@@ -111,7 +113,7 @@ pipeline** that we adopt as the structural template for v2.
 |---|---|---|---|
 | 1 | Environment | 0–17 | install GMTSAR + PyGMTSAR + visualisation libraries |
 | 2 | Configuration | 18–25 | scenes list, AOI polygon, buffer 0.02°, **POI + POI₀** points |
-| 3 | ASF download | 27–29 | download required subswath only from NASA Earthdata |
+| 3 | ASF download | 27–29 | **`asf.download(DATADIR, SCENES, SUBSWATH)`** — download just the IW2 subswath of each scene |
 | 4 | Dask cluster | 31 | local distributed scheduler |
 | 5 | Stack init | 32–50 | scan SLCs, set reference, reframe + crop to AOI, download SRTM-1 DEM, TOPS coregistration, geocoding lookup |
 | 6 | SBAS network | 56 | `sbas_pairs(days=300, meters=200)`, connectivity filter, manual outlier exclusion |
@@ -139,6 +141,20 @@ pipeline** that we adopt as the structural template for v2.
 | STL decomposition period | 12 months | annual cycle |
 | Velocity formula | `(stl.trend[-1] - stl.trend[0]) / years` | endpoint slope (we will use OLS instead — see §6) |
 
+### 3.3 Output products of the Gastein notebook (verbatim)
+
+The complete v2 deliverable is to **reproduce every output the notebook
+generates**, with paths adapted to our repo layout. See §11 for the
+full list and acceptance criteria; the headline summary is:
+
+| Category | Count | Examples |
+|---|---|---|
+| **GeoTIFFs (3)** | 3 | `psfunction.tif`, `velocity_sbas.tif`, `velocity_ps.tif` |
+| **GeoJSONs (2)** | 2 | `velocity_sbas.json`, `velocity_ps.json` (point cloud, `velocity` attribute) |
+| **VTK (2)** | 2 | `velocity_sbas.vtk`, `velocity_ps.vtk` (DEM-draped 3D structured grid) |
+| **PNG figures** | 27 | scene location (×2), DEM frame, PSF map, baseline graph (×2), multi-look phase / correlation grids, SNAPHU stack correlation, SBAS unwrap / conncomp / trend / phase-trend grids, pair-quality scatter, best-SBAS phase-trend / conncomp grids, SBAS displacement grid, SBAS velocity STL (2-panel ra/ll), SBAS POI/POI₀ time series, PS phase / correlation / phase-corr≥0.5 grids, PS stack correlation, PS displacement grid, PS velocity STL (2-panel), PS POI/POI₀ time series, SBAS vs PS scatter, 3D PyVista viewer (2-panel) |
+| **Optional NetCDF** | 3 (commented out) | `psfunction.nc`, `velocity_sbas.nc`, `velocity_ps.nc` |
+
 ---
 
 ## 4. v1 implementation — what is already proven
@@ -151,7 +167,7 @@ v2. Details and source code: [`insar-subsidence-monitoring`](https://github.com/
 
 | Metric | Value |
 |---|---|
-| Inventoried scenes | 37 ZIPs |
+| Inventoried scenes | 37 ZIPs (already-on-disk ESA archives) |
 | Manually excluded dates | 5 (truncated SAFEs 2025-04-02/14/26, S1C 2025-04-20, B⊥ outlier 2025-10-11) |
 | Final stack | 29 dates (2024-06-30 → 2025-10-23, 16 months) |
 | SBAS pairs | 145 |
@@ -187,7 +203,7 @@ from joblib worker scheduling is acceptable).
 
 ## 5. v2 additions — what is new
 
-The v2 pipeline preserves the v1 SBAS workflow but adds three layers
+The v2 pipeline preserves the v1 SBAS workflow but adds **five** layers
 borrowed from the Pechnikov reference notebook:
 
 ### 5.1 PSF-weighted multi-look (small change, big effect)
@@ -239,6 +255,41 @@ For the article, this enables:
   east-facing slope with velocity vectors superimposed on terrain;
 - **supplementary `.vtk` files** for reviewers and reproducibility.
 
+### 5.5 Automatic SLC discovery + download from shapefile (NEW)
+
+v1 assumed SLCs were already on disk at
+`D:\These\Article_Yap\results\SLAVES\set1`. v2 adds an **automatic
+acquisition flow** that, given only the input shapefile + admin
+selection + date window, queries ASF Vertex for matching Sentinel-1 IW
+SLC products, filters them, and downloads only the relevant subswath:
+
+```
+Input: cameroon.shp + region/department/arrondissement + date range
+   ↓
+[1] AOI polygon (Step 3 — same as v1)
+   ↓
+[2] ASF query   (asf_search): bbox-intersect S1 IW SLC products
+                 + filter by orbit direction (ASCENDING)
+                 + filter by polarisation (VV)
+                 + filter by relative orbit (59 — auto-detected if
+                                              not specified)
+                 + filter by date window
+   ↓
+[3] Scene list  (CSV, with footprints, baselines, slice numbers)
+   ↓
+[4] ASF download  (PyGMTSAR ASF helper):
+                  per-scene, fetch ONLY the requested subswath +
+                  annotation + orbit; skip rest of SAFE
+   ↓
+Output: SLC ZIPs in DATADIR (~300 MB / scene instead of ~8 GB)
+```
+
+The v1 manual-exclusion logic (5 Cameroon dates) carries over: after
+the ASF query, the same `inventory.exclude_dates` mechanism strips out
+the 5 known-bad dates. The v2 retains the option to **fall back to a
+local archive** for users who have already downloaded the data (Mode B
+in §10). See §10 for the full schema and acceptance criteria.
+
 ---
 
 ## 6. Parameter delta v1 → v2
@@ -247,7 +298,8 @@ Direct comparison, with the v2 default justified per row.
 
 | Aspect | v1 | Pechnikov | **v2 default** | Justification |
 |---|---|---|---|---|
-| Inventory | filesystem scan | hardcoded list | **filesystem scan** | reproducibility; scales to many scenes |
+| **SLC acquisition** | local files only (`D:/.../set1`) | `asf.download(DATADIR, SCENES, SUBSWATH)` | **dual: ASF query+download (default), local-archive (override)** | new requirement; matches Pechnikov + adds shapefile-based query |
+| Inventory schema | manual `inventory.csv` from filesystem scan | none (hardcoded list) | **CSV from ASF query OR filesystem scan** | reproducibility |
 | `compute_geocode` coarsen | 12 | 1 | **12** | 13.65 GiB RAM ceiling; Foumban AOI ~700 km² |
 | SBAS network | days=60, meters=150 | days=300, meters=200 | **days=60, meters=150** | tropical decorrelation faster than alpine |
 | `sbas_pairs_limit` | limit=2, iterations=3 | limit=3, iterations=2 | **limit=2, iterations=3** | preserve smaller stack |
@@ -281,33 +333,35 @@ Direct comparison, with the v2 default justified per row.
 
 ---
 
-## 7. Foumban-specific adaptation — 19-step v2 plan
+## 7. Foumban-specific adaptation — 20-step v2 plan
 
 The Pechnikov 12-stage workflow, expanded with the v1 specs that
-already work and re-numbered for v2 to match the on-disk spec files:
+already work and the new ASF-download front-end, re-numbered for v2
+to match the on-disk spec files:
 
 | v2 Step | Stage | Inputs → Outputs | Key parameter |
 |---|---|---|---|
 | 0 | Environment | Docker container `pygmtsar` (running 24/7); Anaconda `insar-env` on host | `MSYS_NO_PATHCONV=1` for `docker exec` |
 | 1 | Project overview | this document; `config/parameters.yaml` schema | — |
-| 2 | Data inventory schema | YAML schema, paths, manual exclusions | 5 dates excluded |
+| 2 | Data inventory schema + paths | YAML schema, paths, manual exclusions | 5 dates excluded |
 | 3 | AOI selection | `cameroon.shp` → `aoi/aoi_selected.geojson` | Ouest → Noun → Foumban |
-| 4 | Inventory (executable) | scan `D:/.../SLAVES/set1/*.zip` → `inventory/slc_inventory.csv` | 33 dates after exclusions |
-| 5 | Burst selection | scenes + AOI → `bursts/burst_selection.csv` | IW2 only, 3 bursts/scene |
-| 6 | DEM + orbits | Copernicus GLO-30 + POEORB (insar.dev mirror) | margin 0.10° |
-| 7 | Stack preprocessing | reframe + align + geocode | `coarsen=12`; `keep_extracted: true` |
-| 8 | SBAS pair network | `sbas_pairs(days=60, meters=150)` + `sbas_pairs_limit(limit=2, iterations=3)` | 145 pairs expected |
-| 9 | **PSF computation** | `compute_ps(dates)` → `psf = avg/(2σ)` | first attempt PyGMTSAR; fall back to `compute_psf_manual.py` if NaN bug recurs |
-| 10 | **Multi-look + Goldstein (Pass A)** | `multilooking(wavelength=200, coarsen=(1,4), weight=psfunction)`; phasediff; correlation; interferogram; `goldstein(patch_size=16)` | **PSF-weighted** ← new vs v1 |
-| 11 | Restormer (Pass B) | DEFERRED — see `RESTORMER_DEFERRED.md` | — |
-| 12 | SNAPHU unwrapping (SBAS) | `unwrap_snaphu(intf.where(corr_stack ≥ 0.080), corr, conncomp=True)` | **γ ≥ 0.080** ← v1 tuning |
-| 13 | Detrend + LSQ inversion | scipy.gaussian_filter (10 km); per-pair stddev INSIDE detrend loop; lazy disk-backed Dask DataArray; ref/rep aux coords on stack subset; `sbas.lstsq` | checkpoint at `_checkpoint_detrended.nc` (~5.7 GB) |
-| 14 | Pair-quality filter + STL + linear velocity | `sbas_pairs_covering(pairs, 'stddev', 2)` + `sbas_pairs_limit(limit=2, iterations=2)`; per-pixel joblib STL(period=12, robust=True, n_jobs=8); NaN-aware closed-form OLS for slope + R² | velocity at SBAS scale (~50 m posting) |
-| 15 | **PS analysis** ← new | `multilooking(wavelength=30, weight=psfunction)`; `unwrap1d` with `PSCORRLIMIT=0.6`; lstsq + STL + velocity at ~14 m posting | reuses Step 13 trend as backbone |
-| 16 | **SBAS vs PS cross-comparison** ← new | scatter plot, 1:1 line, Pearson correlation, per-pixel difference statistics over AOI | central scientific validation |
-| 17 | Geocoded export | first attempt `sbas.ra2ll`, fall back to scipy.griddata; AOI-clip via rioxarray; **GeoTIFF + GeoJSON + NetCDF + Folium HTML + VTK** + sha256 manifest | VTK ← new vs v1 |
-| 18 | **3D viewer** ← new | XYZTiles().download (zoom 14) + DEM + velocity → PyVista StructuredGrid; two-panel SBAS / PS plotter; export `.vtk` for ParaView | for article figures + supp. material |
-| 19 | Validation + orchestration | Njintout time series across SBAS + PS with three event markers (mid-Jul / mid-Aug / 2025-09-19); `run_pipeline.py` driving everything end-to-end with `.done` markers | acceptance gates per §9 |
+| **4** | **ASF query (NEW)** | `aoi_selected.geojson` + dates + orbit + polarisation → `inventory/asf_query.csv` (scene-list with footprints, B⊥, slice number) | `asf_search` python package; filters in §10.1 |
+| **5** | **ASF download (NEW)** | `inventory/asf_query.csv` → SLC ZIPs in `DATADIR` (subswath-only) | `pygmtsar.ASF.download(DATADIR, SCENES, SUBSWATH)`; ~300 MB/scene |
+| 6 | Scene-level inventory | scan `DATADIR/*.zip` → `inventory/slc_inventory.csv` (incl. exclusions applied) | 33 dates after exclusions |
+| 7 | Burst selection | scenes + AOI → `bursts/burst_selection.csv` | IW2 only, 3 bursts/scene |
+| 8 | DEM + orbits | Copernicus GLO-30 + POEORB (insar.dev mirror) | margin 0.10° |
+| 9 | Stack preprocessing | reframe + align + geocode | `coarsen=12`; `keep_extracted: true` |
+| 10 | SBAS pair network | `sbas_pairs(days=60, meters=150)` + `sbas_pairs_limit(limit=2, iterations=3)` | 145 pairs expected |
+| 11 | **PSF computation** | `compute_ps(dates)` → `psf = avg/(2σ)` | first attempt PyGMTSAR; fall back to `compute_psf_manual.py` if NaN bug recurs |
+| 12 | **Multi-look + Goldstein (Pass A)** | `multilooking(wavelength=200, coarsen=(1,4), weight=psfunction)`; phasediff; correlation; interferogram; `goldstein(patch_size=16)` | **PSF-weighted** ← new vs v1 |
+| 13 | Restormer filter (Pass B) | DEFERRED — see `RESTORMER_DEFERRED.md` | — |
+| 14 | SNAPHU unwrapping (SBAS) | `unwrap_snaphu(intf.where(corr_stack ≥ 0.080), corr, conncomp=True)` | **γ ≥ 0.080** ← v1 tuning |
+| 15 | Detrend + LSQ inversion | scipy.gaussian_filter (10 km); per-pair stddev INSIDE detrend loop; lazy disk-backed Dask DataArray; ref/rep aux coords on stack subset; `sbas.lstsq` | checkpoint at `_checkpoint_detrended.nc` (~5.7 GB) |
+| 16 | Pair-quality filter + STL + linear velocity (SBAS) | `sbas_pairs_covering(pairs, 'stddev', 2)` + `sbas_pairs_limit(limit=2, iterations=2)`; per-pixel joblib STL(period=12, robust=True, n_jobs=8); NaN-aware closed-form OLS for slope + R² | velocity at SBAS scale (~50 m posting) |
+| 17 | **PS analysis** ← new | `multilooking(wavelength=30, weight=psfunction)`; `unwrap1d` with `PSCORRLIMIT=0.6`; lstsq + STL + velocity at ~14 m posting | reuses Step 15 trend as backbone |
+| 18 | **SBAS vs PS cross-comparison** ← new | scatter plot, 1:1 line, Pearson correlation, per-pixel difference statistics over AOI | central scientific validation |
+| 19 | **Geocoded export + 3D viewer** ← partly new | first attempt `sbas.ra2ll`, fall back to scipy.griddata; AOI-clip via rioxarray; **GeoTIFF + GeoJSON + NetCDF (optional) + Folium HTML + VTK + PyVista 3D viewer** + sha256 manifest; **27 figures from §11** | exact Gastein output set |
+| 20 | Validation + orchestration | Njintout time series across SBAS + PS with three event markers (mid-Jul / mid-Aug / 2025-09-19); `run_pipeline.py` driving everything end-to-end with `.done` markers | acceptance gates per §9 |
 
 ---
 
@@ -317,13 +371,14 @@ already work and re-numbered for v2 to match the on-disk spec files:
 
 | Phase | v2 steps | Goal |
 |---|---|---|
-| 1 — Environment + inventory | 0–4 | AOI selection + scene/burst inventory |
-| 2 — Stack preprocessing | 5–7 | DEM, orbits, reframe, align, geocode |
-| 3 — Interferogram core | 8–10 | SBAS pairs + PSF + multi-look + Goldstein (Pass A) |
-| 4 — Time-series analysis | 12–14 | unwrap, invert, velocity at SBAS scale |
-| 5 — PS extension | 15 | single-look PS analysis |
-| 6 — Validation + visualisation | 16–18 | SBAS-vs-PS scatter, 3D viewer, geocoded export |
-| 7 — Orchestration | 19 | end-to-end `run_pipeline.py` |
+| 1 — Environment + AOI | 0–3 | Docker, conda, AOI selection |
+| 2 — Data acquisition | 4–6 | ASF query + download + inventory |
+| 3 — Stack preprocessing | 7–9 | bursts + DEM + orbits + reframe + align + geocode |
+| 4 — Interferogram core | 10–12 | SBAS pairs + PSF + multi-look + Goldstein |
+| 5 — Time-series analysis | 14–16 | unwrap + invert + velocity at SBAS scale |
+| 6 — PS extension | 17 | single-look PS analysis |
+| 7 — Validation + visualisation | 18–19 | SBAS-vs-PS scatter, 3D viewer, geocoded export |
+| 8 — Orchestration | 20 | end-to-end `run_pipeline.py` |
 
 ### 8.2 One spec at a time
 
@@ -353,14 +408,19 @@ Insar_Timeserie_v2/
 │   │   ├── claude_code_master_prompt.md
 │   │   ├── spec_step1_project_overview.md
 │   │   ├── spec_step2_data_inventory.md
+│   │   ├── spec_step3_aoi_selection.md
+│   │   ├── spec_step4_asf_query.md            ← new
+│   │   ├── spec_step5_asf_download.md         ← new
 │   │   ├── ...
-│   │   └── spec_step19_orchestration.md
+│   │   └── spec_step20_orchestration.md
 │   └── article/                               ← from v1, refined for v2 results
 ├── config/
 │   └── parameters.yaml                        ← single source of truth at runtime
 ├── scripts/
 │   ├── _env.py                                ← scratch redirect, config loader
 │   ├── aoi_selection.py
+│   ├── asf_query.py                           ← new for v2
+│   ├── asf_download.py                        ← new for v2
 │   ├── data_inventory.py
 │   ├── ...
 │   ├── ps_analysis.py                         ← new for v2
@@ -370,7 +430,7 @@ Insar_Timeserie_v2/
 ├── notebooks/
 │   ├── 01_aoi_selection.ipynb
 │   ├── ...
-│   └── 19_orchestration.ipynb
+│   └── 20_orchestration.ipynb
 ├── models/                                    ← gitignored (Restormer .pth)
 └── .gitignore
 ```
@@ -380,8 +440,9 @@ Insar_Timeserie_v2/
 ## 9. Acceptance gates
 
 The v2 pipeline is considered correct if and only if it reproduces the
-v1 SBAS results within a small tolerance and additionally produces the
-three new layers.
+v1 SBAS results within a small tolerance, **produces every output file
+and figure listed in §11**, and additionally produces the PS extension
++ SBAS-vs-PS comparison + 3D viewer.
 
 ### 9.1 SBAS reproduction (must match v1 within ±3 %)
 
@@ -396,7 +457,20 @@ three new layers.
 | Njintout R² (linear) | 0.35 | ±0.05 |
 | Goldstein POIs (4 quadrant high-R²) | −28 to −51 mm yr⁻¹ | each within ±2 mm yr⁻¹ |
 
-### 9.2 PS-extension acceptance
+### 9.2 ASF download acceptance
+
+- ASF query over AOI + date window + orbit + polarisation returns
+  ≥ 33 scenes (after manual exclusions). Initial expected raw count is
+  ≈ 38 scenes (one acquisition every 12 days over 16 months) minus
+  pre-existing 5 manual exclusions.
+- Downloaded subswath SLCs are valid Sentinel-1 SAFE archives (verified
+  by ESA's `safetools` or by attempting `S1.scan_slc(DATADIR)`).
+- Per-scene download size is ≈ 300 MB (subswath-only) instead of ~8 GB
+  (full SAFE).
+- Downloads are resumable: `.done` markers per scene mean re-running
+  Step 5 skips already-downloaded files.
+
+### 9.3 PS-extension acceptance
 
 - PS run completes with `PSCORRLIMIT = 0.6` and produces a **non-empty**
   velocity point cloud (≥ 1000 pixels) over the AOI.
@@ -405,35 +479,292 @@ three new layers.
 - SBAS vs PS scatter plot Pearson correlation **r ≥ 0.7** over all
   common AOI pixels with both estimates finite.
 
-### 9.3 Visualisation acceptance
+### 9.4 Output completeness — exact Gastein set (see §11)
 
-- `velocity_sbas.vtk` and `velocity_ps.vtk` open in ParaView without
-  errors and render the AOI with a recognisable elevation surface.
-- Folium HTML map (from v1) renders without `Object of type Timestamp
-  is not JSON serialisable` (the v1 fix is to pass only the geometry
-  column to `folium.GeoJson`).
-- Three publication PNGs:
-  1. AOI-wide velocity map (R² ≥ 0.3 mask) with Njintout pin
-  2. Njintout zoom (full + R²-masked, 0.04° half-width)
-  3. Njintout time series with three event markers (mid-Jul / mid-Aug /
-     2025-09-19) and the linear fit ±OLS
+- All **3 GeoTIFFs** present and openable in QGIS without error.
+- All **2 GeoJSONs** present and pass RFC 7946 validation.
+- All **2 VTK** files present and openable in ParaView.
+- All **27 PNG figures** rendered to disk at the spec resolution.
+- (Optional) NetCDF outputs available via a config flag.
 
-### 9.4 Reproducibility
+### 9.5 Reproducibility
 
 - All parameters in `config/parameters.yaml`; never hard-coded.
 - Every output file hashed (sha256 short) into
   `results/export_manifest.json`.
 - `.done` markers under each step's `log/` directory make the pipeline
   fully resumable.
-- The 19 v2 specs in `docs/v2_specs/` are the single source of truth
+- The 20 v2 specs in `docs/v2_specs/` are the single source of truth
   for parameter values and validation criteria; if they conflict with
   the runtime, the spec wins and the runtime is patched.
 
 ---
 
-## 10. References
+## 10. Data acquisition mode (NEW)
 
-### 10.1 Software
+The v2 pipeline supports **two SLC acquisition modes**, configurable in
+`parameters.yaml`. **Mode A is the default** for new users / new AOIs;
+**Mode B is the legacy override** for users who already have data on disk
+(NEGOU's case for the Foumban AOI, where 37 ZIPs are already at
+`D:\These\Article_Yap\results\SLAVES\set1`).
+
+### 10.1 Mode A — automatic ASF download (default)
+
+#### Inputs
+
+- `aoi/aoi_selected.geojson` (from Step 3)
+- `parameters.yaml::dates.start` and `dates.end`
+- `parameters.yaml::sentinel1.orbit_direction` (`ASCENDING`)
+- `parameters.yaml::sentinel1.polarization` (`VV`)
+- `parameters.yaml::sentinel1.relative_orbit` (`59`, optional — auto-detected
+  if not specified)
+- `parameters.yaml::asf.username` and `asf.password` (NASA Earthdata Login)
+
+#### Workflow
+
+1. **Query** (Step 4) — `scripts/asf_query.py` uses the
+   [`asf_search`](https://github.com/asfadmin/Discovery-asf_search)
+   Python package to issue an ASF Vertex query:
+
+   ```python
+   import asf_search as asf
+   results = asf.geo_search(
+       intersectsWith=aoi.geometry.iloc[0].wkt,
+       platform=asf.PLATFORM.SENTINEL1A,
+       processingLevel=asf.PRODUCT_TYPE.SLC,
+       beamMode=asf.BEAMMODE.IW,
+       polarization=asf.POLARIZATION.VV_VH,           # dual-pol acquisitions
+       flightDirection=asf.FLIGHT_DIRECTION.ASCENDING,
+       relativeOrbit=59,                              # explicit pin
+       start=dates.start,
+       end=dates.end,
+   )
+   df = results.to_dataframe(...)
+   df.to_csv('inventory/asf_query.csv')
+   ```
+
+   Output: `inventory/asf_query.csv` (one row per scene, with
+   `sceneName`, `startTime`, `stopTime`, `relativeOrbit`,
+   `perpendicularBaseline`, `centerLat`, `centerLon`, `granuleType`,
+   `bytes`, `url`, `wkt`).
+
+2. **Filter** (Step 4) — apply `inventory.exclude_dates` and
+   `inventory.exclude_scene_ids` from `parameters.yaml`. For Foumban
+   v2 the 5 known-bad dates are removed, leaving ≈ 33 scenes.
+
+3. **Download** (Step 5) — `scripts/asf_download.py` uses PyGMTSAR's
+   `ASF` helper (in turn using `asf_search.download`) to download
+   **only the IW2 subswath** of each scene:
+
+   ```python
+   from pygmtsar import ASF
+   asf = ASF(username, password)
+   asf.download(DATADIR, scene_names, subswath=2)
+   ```
+
+   This downloads only the manifest, the IW2 annotation XML, and the
+   IW2 measurement TIFF — about 300 MB per scene instead of ~8 GB for
+   the full SAFE archive.
+
+   Output: SLC ZIPs in `DATADIR` (default `<output_root>/slc_cache/`).
+
+#### Schema in `parameters.yaml`
+
+```yaml
+inventory:
+  source: "asf"                                 # or "local"
+
+  asf:
+    username: "${ASF_USERNAME}"                 # use env var or .env
+    password: "${ASF_PASSWORD}"
+    cache_dir: "D:/These/Article_Yap/results/insar_processing/slc_cache"
+    n_jobs: 4                                   # parallel downloads
+    retries: 3
+    timeout_seconds: 60
+
+  exclude_dates:
+    - "2025-04-02"
+    - "2025-04-14"
+    - "2025-04-20"
+    - "2025-04-26"
+    - "2025-10-11"
+  exclude_scene_ids: []
+```
+
+Credentials live in env vars or a gitignored `.env` file — **never**
+committed to the repo.
+
+#### Acceptance
+
+- Query returns ≥ 33 scenes after filtering.
+- Each downloaded ZIP is a valid subswath archive (passes `S1.scan_slc`).
+- Download is resumable via `.done` markers per scene.
+
+### 10.2 Mode B — local archive (legacy)
+
+#### Inputs
+
+- `parameters.yaml::inventory.local.slc_input` directory of pre-existing
+  ESA `.zip` archives.
+
+#### Workflow
+
+Skip Steps 4 and 5 (no ASF query, no download). Step 6 (scene-level
+inventory) scans the local directory directly. Same exclusion logic
+applies.
+
+#### Schema in `parameters.yaml`
+
+```yaml
+inventory:
+  source: "local"
+
+  local:
+    slc_input: "D:/These/Article_Yap/results/SLAVES/set1"
+
+  exclude_dates: [ ... ]                        # same as Mode A
+  exclude_scene_ids: []
+```
+
+This is the v1 behaviour preserved for Foumban replication.
+
+### 10.3 Choice for v2 Foumban replication
+
+For NEGOU's primary thesis run, **Mode B is recommended** because:
+- The 37 ZIPs already exist at `D:\…\set1`.
+- Re-downloading would consume ~12 GB and take 1–2 hours.
+- Mode B guarantees byte-for-byte reproducibility of the v1 numerical
+  result.
+
+For future AOIs (e.g. Bamenda, Mt Cameroon, other CVL volcanoes), Mode A
+will be the default — give the pipeline a shapefile and a date window,
+and it acquires everything.
+
+---
+
+## 11. Output specification — exact Gastein output set (NEW)
+
+Every file and figure produced by the Pechnikov reference notebook is
+to be reproduced for Foumban, with paths adapted to the v2 repo
+layout. All outputs land under `<output_root>/results/goldstein/` and
+`<output_root>/results/restormer/` (the latter empty until Pass B is
+run). Plus root-level `results/export_manifest.json`.
+
+### 11.1 Data products (per pass)
+
+| # | File | Format | Source cell (Gastein) | Purpose |
+|---|---|---|---|---|
+| 1 | `psfunction.tif` | GeoTIFF (LZW, EPSG:4326) | Cell 135 | PS Function map (mean/2σ amplitude stability) |
+| 2 | `velocity_<pass>.tif` (e.g. `velocity_goldstein.tif`) | GeoTIFF | Cell 135 | LOS velocity, mm/yr (SBAS) |
+| 3 | `velocity_ps_<pass>.tif` | GeoTIFF | Cell 135 | LOS velocity, mm/yr (PS) |
+| 4 | `velocity_<pass>.json` | GeoJSON RFC 7946 | Cell 136 | SBAS velocity point cloud, attribute `velocity` rounded to nearest mm/yr |
+| 5 | `velocity_ps_<pass>.json` | GeoJSON RFC 7946 | Cell 136 | PS velocity point cloud, same schema |
+| 6 | `velocity_<pass>.vtk` | VTK structured grid | Cell 131 | DEM-draped 3D SBAS velocity for ParaView |
+| 7 | `velocity_ps_<pass>.vtk` | VTK structured grid | Cell 131 | DEM-draped 3D PS velocity for ParaView |
+
+**v1 additions kept in v2:**
+
+| # | File | Format | Purpose |
+|---|---|---|---|
+| 8 | `velocity_<pass>_mm_month.tif` | GeoTIFF | LOS velocity in mm/month (derived) |
+| 9 | `r_squared_<pass>.tif` | GeoTIFF | OLS R² of linear regression |
+| 10 | `velocity_stl_<pass>.tif` | GeoTIFF | STL-trend velocity (mm/yr) |
+| 11 | `velocity_<pass>.nc` | NetCDF (h5netcdf) | All 4 vars combined, EPSG:4326 |
+| 12 | `displacement_<pass>.nc` | NetCDF | 29 dates of displacement, AOI clip |
+| 13 | `timeseries_<pass>_at_pois.csv` | CSV | Njintout + 4 high-R² POIs time series |
+| 14 | `folium_<pass>.html` | Folium HTML | Interactive web map (OSM + Esri imagery, AOI overlay, POI pins) |
+| 15 | `export_manifest.json` | JSON | Sha256 hashes + sizes of every file, root-level |
+
+**Optional NetCDF (v2 config flag `export.netcdf: true`):**
+
+| # | File | Format | Source cell (Gastein) |
+|---|---|---|---|
+| 16 | `psfunction.nc` | NetCDF | Cell 134 (commented) |
+| 17 | `velocity_<pass>.nc` (geographic) | NetCDF | Cell 134 (commented) |
+| 18 | `velocity_ps_<pass>.nc` | NetCDF | Cell 134 (commented) |
+
+### 11.2 Figures (PNG, 300 dpi for print + 96 dpi web variant)
+
+#### From the SBAS pipeline (Steps 9–16)
+
+| # | Figure | Source cell (Gastein) | Foumban filename |
+|---|---|---|---|
+| 1 | Sentinel-1 scenes approximate location (initial) | Cell 36 | `inventory_scene_locations.png` |
+| 2 | Sentinel-1 scenes approximate location (after reframe) | Cell 39 | `inventory_after_reframe.png` |
+| 3 | Sentinel-1 frame on DEM | Cell 45 | `dem_with_frames.png` |
+| 4 | PS Function map | Cell 62 | `psfunction.png` |
+| 5 | SBAS Baseline graph (initial) | Cell 57 | `baseline_graph.png` |
+| 6 | Multi-look phase grid (8 pairs) | Cell 68 | `mlook_phase_grid.png` |
+| 7 | Multi-look correlation grid | Cell 69 | `mlook_correlation_grid.png` |
+| 8 | SBAS stack correlation | Cell 73 | `sbas_stack_correlation.png` |
+| 9 | SBAS unwrap phase grid (8 pairs) | Cell 76 | `sbas_unwrap_grid.png` |
+| 10 | SBAS connected components grid | Cell 77 | `sbas_conncomp_grid.png` |
+| 11 | SBAS trend phase grid (8 pairs) | Cell 81 | `sbas_trend_grid.png` |
+| 12 | SBAS phase - trend grid (8 pairs) | Cell 82 | `sbas_phase_minus_trend_grid.png` |
+| 13 | SBAS Pairs Quality | Cell 87 | `sbas_pairs_quality.png` |
+| 14 | SBAS Baseline graph (filtered, best pairs) | Cell 88 | `baseline_graph_best.png` |
+| 15 | Best SBAS Phase - Trend grid | Cell 89 | `best_sbas_phase_minus_trend_grid.png` |
+| 16 | Best SBAS Connected Components grid | Cell 90 | `best_sbas_conncomp_grid.png` |
+| 17 | SBAS Cumulative LOS Displacement grid (every 3rd date) | Cell 94 | `sbas_displacement_grid.png` |
+| 18 | SBAS LOS Velocity STL Decompose (2-panel: ra + ll) | Cell 99 | `sbas_velocity_2panel.png` |
+| 19 | SBAS LOS Displacement STL Decompose (POI + POI₀ time series) | Cell 100 | `sbas_poi_timeseries.png` |
+
+#### From the PS pipeline (Step 17)
+
+| # | Figure | Source cell (Gastein) | Foumban filename |
+|---|---|---|---|
+| 20 | PS Single-Look phase grid (8 pairs) | Cell 105 | `ps_phase_grid.png` |
+| 21 | PS Single-Look correlation grid | Cell 106 | `ps_correlation_grid.png` |
+| 22 | PS Single-Look phase (corr ≥ 0.5) grid | Cell 107 | `ps_phase_filtered_grid.png` |
+| 23 | PS Stack Correlation | Cell 112 | `ps_stack_correlation.png` |
+| 24 | PS Cumulative LOS Displacement grid | Cell 118 | `ps_displacement_grid.png` |
+| 25 | PS LOS Velocity STL Decompose (2-panel) | Cell 123 | `ps_velocity_2panel.png` |
+| 26 | PS LOS Displacement STL Decompose (POI + POI₀) | Cell 124 | `ps_poi_timeseries.png` |
+
+#### From the comparison + 3D viewer (Steps 18–19)
+
+| # | Figure | Source cell (Gastein) | Foumban filename |
+|---|---|---|---|
+| 27 | SBAS vs PS Cross-Comparison scatter | Cell 127 | `sbas_vs_ps_scatter.png` |
+| 28 | 3D PyVista viewer screenshot (2-panel: SBAS + PS) | Cell 132 | `viewer3d.png` |
+
+#### v1 article-targeted figures kept in v2
+
+| # | Figure | v1 source | Foumban filename |
+|---|---|---|---|
+| 29 | Velocity map full AOI (R² ≥ 0.3 mask) with Njintout pin | v1 Step 15 | `velocity_<pass>.png` |
+| 30 | Njintout zoom (full + R²-masked, 0.04° half-width) | v1 Step 15 | `njintout_zoom_<pass>.png` |
+| 31 | Njintout time series with 3 event markers (mid-Jul / mid-Aug / 2025-09-19) | v1 Step 15 | `njintout_timeseries_<pass>.png` |
+
+### 11.3 Per-spec output mapping
+
+Each spec in `docs/v2_specs/spec_step{N}_*.md` declares which subset of
+the above outputs it owns. The acceptance test for spec N is that
+**every owned output exists and is non-empty after the script runs**.
+
+| Spec | Owns outputs |
+|---|---|
+| Step 4 (ASF query) | `inventory/asf_query.csv` |
+| Step 5 (ASF download) | SLC ZIPs in `slc_cache/` (Mode A) |
+| Step 6 (inventory) | `inventory/slc_inventory.csv`, `inventory/scene_footprints_preview.html`, fig 1 |
+| Step 7 (burst sel.) | `bursts/burst_selection.csv`, `bursts/burst_selection_preview.html` |
+| Step 8 (DEM/orbits) | `dem/dem_cameroon_glo30.nc`, fig 3 |
+| Step 9 (preprocessing) | `stack/raw_stack/`, fig 2 |
+| Step 10 (SBAS pairs) | `interferograms/pairs_list.csv`, fig 5 |
+| Step 11 (PSF) | `interferograms/psf/psfunction.nc`, fig 4 |
+| Step 12 (Goldstein) | `interferograms/goldstein/*.nc`, figs 6–7 |
+| Step 14 (SNAPHU) | `unwrapped/goldstein/*.nc`, figs 8–10 |
+| Step 15 (inversion) | `displacement/goldstein/*.nc`, fig 11–12, 17 |
+| Step 16 (velocity SBAS) | `velocity/goldstein/*.nc`, figs 13–16, 18–19 |
+| Step 17 (PS analysis) | `velocity_ps/goldstein/*.nc`, figs 20–26 |
+| Step 18 (SBAS vs PS) | fig 27 |
+| Step 19 (export + 3D) | files 1–18, figs 28–31 |
+
+---
+
+## 12. References
+
+### 12.1 Software
 
 - **PyGMTSAR** — Pechnikov A. (2023). PyGMTSAR: open-source SBAS-InSAR
   Python framework. GitHub repository
@@ -445,8 +776,14 @@ three new layers.
   two-dimensional phase unwrapping: Intractability and two new
   algorithms. *Journal of the Optical Society of America A*, 17(3),
   401–414.
+- **`asf_search`** — Alaska Satellite Facility (2024). Discovery-asf_search:
+  ASF Vertex API Python client.
+  ([github.com/asfadmin/Discovery-asf_search](https://github.com/asfadmin/Discovery-asf_search)).
+- **PyVista** — Sullivan C. B., Kaszynski A. (2019). PyVista: 3D plotting
+  and mesh analysis through a streamlined interface for the Visualization
+  Toolkit (VTK). *JOSS*, 4(37), 1450.
 
-### 10.2 Methods
+### 12.2 Methods
 
 - **SBAS algorithm** — Berardino P., Fornaro G., Lanari R., Sansosti E.
   (2002). A new algorithm for surface deformation monitoring based on
@@ -468,7 +805,7 @@ three new layers.
   Hayat M., Khan F. S., Yang M.-H. (2022). Restormer: Efficient
   transformer for high-resolution image restoration. *CVPR*, 5728–5739.
 
-### 10.3 Geological context
+### 12.3 Geological context
 
 - **Cameroon Volcanic Line** — Déruelle B., Ngounouno I., Demaiffe D.
   (2007). The "Cameroon hot line" (CHL): A unique example of active
@@ -481,7 +818,7 @@ three new layers.
 - **Inverse-velocity / tertiary creep** — Fukuzono T. (1985). A new
   method for predicting the failure time of a slope.
 
-### 10.4 Predecessor repository
+### 12.4 Predecessor repository
 
 - **v1 implementation** — NEGOU J. (2026). `insar-subsidence-monitoring`.
   GitHub:
