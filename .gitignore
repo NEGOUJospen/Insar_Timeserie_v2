@@ -1,0 +1,65 @@
+# =====================================================================
+# .gitignore — Insar_Timeserie_v2
+#
+# Goal: keep code, specs, notebooks, and small documentation artefacts
+# under version control. Keep all heavy outputs and model weights OUT,
+# both because of GitHub's 100 MB per-file hard limit and because the
+# pipeline writes outputs to D:/These/Article_Yap/results/ which is
+# intentionally outside the repo.
+# =====================================================================
+
+# --- Sentinel-1 SLC and other satellite-data inputs ---
+data/
+*.zip
+*.SAFE
+*.safe
+
+# --- Pipeline raster / netCDF outputs (regenerated; on D: drive) ---
+*.nc
+*.h5
+*.hdf5
+*.grd
+*.tif
+*.tiff
+
+# --- Model weights — too large for GitHub (>100 MB hard limit) ---
+*.pth
+*.pt
+*.onnx
+*.bin
+models/*.pth
+models/*.pt
+models/*.onnx
+
+# --- Pipeline scratch / output directories ---
+output/
+results/
+_scratch/
+.done
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+# --- Conda / virtualenvs ---
+insar-env/
+.env
+env/
+venv/
+
+# --- Notebooks ---
+.ipynb_checkpoints/
+
+# --- IDE / OS ---
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Claude Code session artefacts (per-session) ---
+.claude/
